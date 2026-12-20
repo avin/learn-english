@@ -15,6 +15,15 @@ export default defineConfig(({ mode }) => ({
     host: '0.0.0.0',
     port: 8888,
     strictPort: mode === 'tauri',
-    watch: mode === 'tauri' ? { ignored: ['**/src-tauri/**'] } : undefined,
+    watch: {
+      ignored: [
+        '**/public/**',
+        '**/src-tauri/**',
+        '**/dist/**',
+        '**/dist-tauri/**',
+        '**/.lesson-audio-cache/**',
+        '**/.soniox-cache/**',
+      ],
+    },
   },
 }));

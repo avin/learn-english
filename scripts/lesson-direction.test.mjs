@@ -128,6 +128,7 @@ const lessonDependencies = {
   '@/components/common/Button/Button.tsx': Button,
   '@/components/common/FullPageSpinner/FullPageSpinner.tsx': () => null,
   '@/utils/ProgressContext.ts': { useProgressStorage: () => storage },
+  './LessonTheory.tsx': () => null,
   './MobileLesson.tsx': MobileLesson,
   './navigation.ts': navigation,
   './audioCache.ts': audioCache,

@@ -20,6 +20,7 @@ import { useProgressStorage } from '@/utils/ProgressContext.ts';
 import { GamepadAction } from '@/utils/gamepad.ts';
 import { KeyboardPressGuard } from '@/utils/pressGuard.ts';
 import { AppSettings } from '@/utils/settings.ts';
+import LessonTheory from './LessonTheory.tsx';
 import MobileLesson, { MobileLessonControls, SlideDirection } from './MobileLesson.tsx';
 import { AudioCache } from './audioCache.ts';
 import { AudioPrediction } from './audioPrediction.ts';
@@ -1265,6 +1266,13 @@ const Lesson = forwardRef<LessonControls, Props>((props, ref) => {
           </Button>
         </div>
       )}
+      <LessonTheory
+        lessonPath={
+          course === 'favorites'
+            ? null
+            : `translations/${encodeURIComponent(course)}/${encodeURIComponent(lesson)}`
+        }
+      />
       {!!wordOrder.length && (
         <div className="mx-auto my-8 max-w-[800px] overflow-hidden rounded-lg border border-gray3">
           <button

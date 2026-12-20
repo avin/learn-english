@@ -33,6 +33,9 @@ fn public_asset(path: &str) -> Option<(&Path, &'static str)> {
     let mime = match (path.extension()?.to_str()?, relative) {
         ("json", path) if path.starts_with("translations/") => "application/json",
         ("m4a", path) if path.starts_with("translations/") => "audio/mp4",
+        ("md", path) if path.starts_with("translations/") && path.ends_with("/theory.md") => {
+            "text/markdown; charset=utf-8"
+        }
         ("wav", path) if path.starts_with("sounds/") => "audio/wav",
         ("svg", "favicon.svg") => "image/svg+xml",
         _ => return None,
@@ -114,6 +117,9 @@ mod tests {
         let (_, mime) =
             public_asset("/translations/express/A0 1-2/audio/tasks_001_ru.m4a").unwrap();
         assert_eq!(mime, "audio/mp4");
+        let (_, mime) = public_asset("/translations/express/A0 1-2/theory.md").unwrap();
+        assert_eq!(mime, "text/markdown; charset=utf-8");
+        assert!(public_asset("/translations/express/A0 1-2/analysis.md").is_none());
         assert!(public_asset("/translations/../secrets.json").is_none());
         assert!(public_asset("/translations/.. /secrets.json").is_none());
         assert!(public_asset("/translations/lesson/..\\secrets.json").is_none());

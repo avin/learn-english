@@ -294,6 +294,8 @@ test('TV exit closes on a click', async () => {
 });
 
 test('TV mode shows the phrase number and toggles favorites by star and double tap', async (t) => {
+  navigator.userAgent = 'Android';
+  t.after(() => delete navigator.userAgent);
   const save = t.mock.method(storage, 'saveFavoriteTranslations', async () => {});
   await renderLesson();
   await act(async () => button('TV-режим').props.onClick());
@@ -345,6 +347,16 @@ test('TV mode shows the phrase number and toggles favorites by star and double t
   assert.equal(favoriteCues, 1, 'adding by a double tap must be audible');
   await act(async () => pressTvKey('ArrowDown'));
   assert.equal(counter(), '2 / 2');
+
+  navigator.userAgent = 'Windows NT 10.0';
+  await act(async () => pressTvKey('ArrowUp'));
+  assert.equal(star().props['aria-pressed'], true);
+  await act(async () => press());
+  tick(100);
+  await act(async () => press());
+  assert.equal(star().props['aria-pressed'], true, 'desktop has no double tap');
+  await act(async () => star().props.onClick());
+  assert.equal(star().props['aria-pressed'], false);
 });
 
 test('TV mode selects text instead of revealing and swipes on mobile only', async (t) => {

@@ -206,6 +206,7 @@ const MobileLesson = ({
   // Every tap must reveal immediately; never delay it to wait for a possible double tap.
   const onTap = () => {
     onReveal();
+    if (!swipeable) return;
     const now = performance.now();
     if (lastTap.current !== null && now - lastTap.current <= DOUBLE_TAP_MS) {
       lastTap.current = null;
@@ -346,8 +347,8 @@ const MobileLesson = ({
           )}
           aria-describedby="mobile-lesson-help"
           onMouseDown={(event) => {
-            // A double click toggles the favorite and must not highlight a word.
-            if (event.detail > 1) event.preventDefault();
+            // A double tap toggles the favorite and must not highlight a word.
+            if (swipeable && event.detail > 1) event.preventDefault();
           }}
           onPointerDown={onPointerDown}
           onPointerUp={onPointerUp}

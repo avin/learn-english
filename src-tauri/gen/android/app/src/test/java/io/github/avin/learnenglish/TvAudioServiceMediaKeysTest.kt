@@ -268,6 +268,25 @@ class TvAudioServiceMediaKeysTest {
     assertFalse(changedLesson())
   }
 
+  @Test
+  fun disabledAutoPlayMovesSilentlyAndPlaysOnlyOnRequest() {
+    fun playing() = ReflectionHelpers.getField<Boolean>(service, "hasFocus")
+    service.control("autoPlay", JSONObject().put("enabled", false))
+    service.control("open")
+    assertEquals("ru", updates.last().getString("column"))
+    assertFalse(playing())
+    service.control("reveal")
+    assertTrue(updates.last().getBoolean("revealed"))
+    assertFalse("The first reveal must be silent", playing())
+    service.control("reveal")
+    assertTrue("A tap on a revealed phrase must play it", playing())
+    service.control("left")
+    assertFalse("Navigation must stop the phrase and stay silent", playing())
+    service.control("autoPlay", JSONObject().put("enabled", true))
+    service.control("right")
+    assertTrue(playing())
+  }
+
   private fun mediaIntent(action: Int) = Intent(Intent.ACTION_MEDIA_BUTTON)
     .putExtra(Intent.EXTRA_KEY_EVENT, KeyEvent(action, KeyEvent.KEYCODE_MEDIA_NEXT))
 

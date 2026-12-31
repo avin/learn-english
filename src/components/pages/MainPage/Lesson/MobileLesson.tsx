@@ -8,9 +8,13 @@ import React, {
   useRef,
   useState,
 } from 'react';
+import { HiOutlineStar, HiStar, HiX } from 'react-icons/hi';
+import { TbVolume, TbVolume3 } from 'react-icons/tb';
 import cn from 'clsx';
 import Button from '@/components/common/Button/Button.tsx';
 import { Translation } from '@/types';
+import { isMobileDevice } from '@/utils/device.ts';
+import { playFavoriteCue } from '@/utils/favoriteCue.ts';
 import { GamepadAction } from '@/utils/gamepad.ts';
 import { KeyboardPressGuard } from '@/utils/pressGuard.ts';
 import { ArrowKey, SentenceSelection } from './navigation.ts';
@@ -25,11 +29,17 @@ export interface MobileLessonControls {
 interface Props {
   acceptKeyboardPress: KeyboardPressGuard;
   lessonTitle: string;
+  position: number;
+  total: number;
+  autoPlay: boolean;
+  onToggleAutoPlay: () => void;
   dialogRef: RefObject<HTMLDialogElement>;
   controlsRef: RefObject<MobileLessonControls>;
   phrase: Translation | null;
   sourceLanguage: SentenceSelection['column'];
   revealed: boolean;
+  favorite: boolean;
+  onToggleFavorite: () => void;
   onArrow: (key: ArrowKey) => void;
   onSwipe: (key: ArrowKey) => void;
   onReplay: () => void;
@@ -45,14 +55,29 @@ interface Props {
 const getScreenAngle = () =>
   globalThis.screen?.orientation?.angle ?? globalThis.window?.orientation;
 
+const headerButton =
+  'pointer-events-auto flex min-h-11 min-w-11 touch-manipulation items-center justify-center rounded text-gray4 focus-visible:outline-blue2';
+
+const DOUBLE_TAP_MS = 300;
+// A mouse click may shift slightly and select a letter; it must still count as a click.
+const CLICK_SLOP_PX = 4;
+
+const getSelectedText = () => globalThis.getSelection?.()?.toString() ?? '';
+
 const MobileLesson = ({
   acceptKeyboardPress,
   lessonTitle,
+  position,
+  total,
+  autoPlay,
+  onToggleAutoPlay,
   dialogRef,
   controlsRef,
   phrase,
   sourceLanguage,
   revealed,
+  favorite,
+  onToggleFavorite,
   onArrow,
   onSwipe,
   onReplay,
@@ -64,23 +89,23 @@ const MobileLesson = ({
   onClose,
   onRetryAudio,
 }: Props) => {
-  const start = useRef<{ id: number; x: number; y: number; angle: number | undefined } | null>(
-    null,
-  );
-  const exitTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const readyExitPointer = useRef<number | null>(null);
-  const [holdingExit, setHoldingExit] = useState(false);
-  const phraseButton = useRef<HTMLButtonElement>(null);
+  const start = useRef<{
+    id: number;
+    x: number;
+    y: number;
+    angle: number | undefined;
+    selection: string;
+  } | null>(null);
+  const lastTap = useRef<number | null>(null);
+  const phraseButton = useRef<HTMLDivElement>(null);
   const hasPhrase = phrase !== null;
+  const swipeable = isMobileDevice();
   useEffect(() => {
     if (hasPhrase) phraseButton.current?.focus();
   }, [hasPhrase]);
-  useEffect(
-    () => () => {
-      if (exitTimer.current !== null) clearTimeout(exitTimer.current);
-    },
-    [],
-  );
+  useEffect(() => {
+    lastTap.current = null;
+  }, [phrase]);
   const targetLanguage = sourceLanguage === 'ru' ? 'en' : 'ru';
   const previous = useRef({ phrase, revealed });
   const incoming = useRef<HTMLSpanElement>(null);
@@ -113,7 +138,7 @@ const MobileLesson = ({
         <span
           lang={targetLanguage}
           aria-hidden={!isRevealed}
-          className={cn(!isRevealed && 'opacity-0')}
+          className={cn(!isRevealed && 'select-none opacity-0')}
         >
           {item[targetLanguage]}
         </span>
@@ -121,22 +146,24 @@ const MobileLesson = ({
           aria-hidden="true"
           className={cn(
             'absolute -inset-0.5 rounded-sm bg-gray5',
-            isRevealed && 'opacity-0 transition-opacity',
+            isRevealed && 'pointer-events-none opacity-0 transition-opacity',
           )}
         />
       </span>
     </>
   );
 
-  const onPointerDown = (event: PointerEvent<HTMLButtonElement>) => {
+  const onPointerDown = (event: PointerEvent<HTMLDivElement>) => {
     if (!event.isPrimary || event.button !== 0) return;
     start.current = {
       id: event.pointerId,
       x: event.clientX,
       y: event.clientY,
       angle: getScreenAngle(),
+      // A mouse press drops the old selection, while a touch keeps it until the tap ends.
+      selection: event.pointerType === 'mouse' ? '' : getSelectedText(),
     };
-    event.currentTarget.setPointerCapture(event.pointerId);
+    if (swipeable) event.currentTarget.setPointerCapture(event.pointerId);
   };
 
   useImperativeHandle(controlsRef, () => ({
@@ -176,7 +203,20 @@ const MobileLesson = ({
     },
   }));
 
-  const onPointerUp = (event: PointerEvent<HTMLButtonElement>) => {
+  // Every tap must reveal immediately; never delay it to wait for a possible double tap.
+  const onTap = () => {
+    onReveal();
+    const now = performance.now();
+    if (lastTap.current !== null && now - lastTap.current <= DOUBLE_TAP_MS) {
+      lastTap.current = null;
+      if (!favorite) playFavoriteCue();
+      onToggleFavorite();
+    } else {
+      lastTap.current = now;
+    }
+  };
+
+  const onPointerUp = (event: PointerEvent<HTMLDivElement>) => {
     const gesture = start.current;
     if (gesture?.id !== event.pointerId) return;
     start.current = null;
@@ -184,32 +224,24 @@ const MobileLesson = ({
     if (gesture.angle !== getScreenAngle()) return;
     const dx = event.clientX - gesture.x;
     const dy = event.clientY - gesture.y;
+    const selection = getSelectedText();
+    if (
+      selection &&
+      selection !== gesture.selection &&
+      (event.pointerType !== 'mouse' || Math.hypot(dx, dy) >= CLICK_SLOP_PX)
+    ) {
+      lastTap.current = null;
+      return;
+    }
     const horizontal = Math.abs(dx) > Math.abs(dy);
-    if (Math.abs(horizontal ? dx : dy) < 24) onReveal();
-    else if (horizontal) onSwipe(dx < 0 ? 'ArrowRight' : 'ArrowLeft');
+    if (Math.abs(horizontal ? dx : dy) < 24) {
+      onTap();
+      return;
+    }
+    lastTap.current = null;
+    if (!swipeable) return;
+    if (horizontal) onSwipe(dx < 0 ? 'ArrowRight' : 'ArrowLeft');
     else onSwipe(dy < 0 ? 'ArrowDown' : 'ArrowUp');
-  };
-
-  const cancelExit = () => {
-    if (exitTimer.current !== null) clearTimeout(exitTimer.current);
-    exitTimer.current = null;
-    readyExitPointer.current = null;
-    setHoldingExit(false);
-  };
-
-  const holdExit = (touchPointerId?: number) => {
-    if (exitTimer.current !== null || readyExitPointer.current !== null) return;
-    setHoldingExit(true);
-    exitTimer.current = setTimeout(() => {
-      exitTimer.current = null;
-      // Keep the lesson covered until the touch ends so the browser cannot select its text.
-      if (touchPointerId !== undefined) {
-        readyExitPointer.current = touchPointerId;
-        return;
-      }
-      setHoldingExit(false);
-      dialogRef.current?.close();
-    }, 300);
   };
 
   useLayoutEffect(() => {
@@ -257,75 +289,66 @@ const MobileLesson = ({
         event.preventDefault();
         if (acceptKeyboardPress(event)) onArrow(key);
       }}
-      onClose={() => {
-        cancelExit();
-        onClose();
-      }}
+      onClose={onClose}
       className="fixed inset-0 m-0 h-full max-h-none w-full max-w-none overflow-hidden overscroll-none bg-white p-0"
     >
-      <div className="absolute left-4 top-4 z-10 flex flex-wrap gap-2">
-        <Button
-          intent="outline"
-          className="relative min-h-11 touch-none select-none overflow-hidden"
-          aria-label="Удерживайте, чтобы выйти"
-          onPointerDown={(event) => {
-            if (!event.isPrimary || event.button !== 0) return;
-            event.currentTarget.setPointerCapture(event.pointerId);
-            holdExit(event.pointerType === 'touch' ? event.pointerId : undefined);
-          }}
-          onPointerMove={(event) => {
-            if (!holdingExit) return;
-            const rect = event.currentTarget.getBoundingClientRect();
-            if (
-              event.clientX < rect.left ||
-              event.clientX > rect.right ||
-              event.clientY < rect.top ||
-              event.clientY > rect.bottom
-            )
-              cancelExit();
-          }}
-          onPointerUp={(event) => {
-            const shouldClose = readyExitPointer.current === event.pointerId;
-            cancelExit();
-            if (shouldClose) dialogRef.current?.close();
-          }}
-          onPointerCancel={cancelExit}
-          onLostPointerCapture={cancelExit}
-          onBlur={cancelExit}
-          onContextMenu={(event) => event.preventDefault()}
-          onKeyDown={(event) => {
-            if (event.key === ' ' || event.key === 'Enter') {
-              event.preventDefault();
-              holdExit();
-            }
-          }}
-          onKeyUp={(event) => {
-            if (event.key === ' ' || event.key === 'Enter') cancelExit();
-          }}
-        >
-          {holdingExit && (
-            <span
-              aria-hidden="true"
-              className="mobile-exit-progress absolute inset-0 origin-left bg-blue2/25"
-            />
-          )}
-          <span className="relative">Выйти</span>
-        </Button>
+      <p className="pointer-events-none absolute left-5 top-4 m-0 text-sm text-gray3">
+        {lessonTitle}
+      </p>
+      <div className="pointer-events-none absolute right-4 top-4 z-10 flex flex-wrap items-center justify-end gap-2">
         {onRetryAudio && (
-          <Button intent="outline" className="min-h-11 touch-manipulation" onClick={onRetryAudio}>
+          <Button
+            intent="outline"
+            className="pointer-events-auto min-h-11 touch-manipulation"
+            onClick={onRetryAudio}
+          >
             Включить звук
           </Button>
         )}
-      </div>
-      <p className="pointer-events-none absolute right-5 top-4 m-0 text-sm text-gray3">
-        {lessonTitle}
-      </p>
-      {phrase && (
+        {phrase && (
+          <span className="whitespace-nowrap text-sm text-gray3">
+            {position} / {total}
+          </span>
+        )}
         <button
-          ref={phraseButton}
           type="button"
-          className="flex h-full w-full touch-none select-none items-center justify-center px-5 py-16 text-center focus-visible:outline focus-visible:-outline-offset-4 focus-visible:outline-blue2"
+          className={headerButton}
+          aria-label="Автоматическая озвучка"
+          aria-pressed={autoPlay}
+          // Keep focus on the phrase so that its keyboard controls continue to work.
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={onToggleAutoPlay}
+        >
+          {autoPlay ? (
+            <TbVolume size={24} aria-hidden="true" />
+          ) : (
+            <TbVolume3 size={24} aria-hidden="true" />
+          )}
+        </button>
+        <button
+          type="button"
+          className={headerButton}
+          aria-label="Выйти"
+          onClick={() => dialogRef.current?.close()}
+        >
+          <HiX size={24} aria-hidden="true" />
+        </button>
+      </div>
+      {phrase && (
+        // Browsers do not allow selecting text inside a native button.
+        <div
+          ref={phraseButton}
+          role="button"
+          tabIndex={0}
+          className={cn(
+            'flex h-full w-full touch-none select-text items-center justify-center py-16 text-center focus-visible:outline focus-visible:-outline-offset-4 focus-visible:outline-blue2',
+            swipeable ? 'px-5' : 'px-20',
+          )}
           aria-describedby="mobile-lesson-help"
+          onMouseDown={(event) => {
+            // A double click toggles the favorite and must not highlight a word.
+            if (event.detail > 1) event.preventDefault();
+          }}
           onPointerDown={onPointerDown}
           onPointerUp={onPointerUp}
           onLostPointerCapture={(event) => {
@@ -346,7 +369,7 @@ const MobileLesson = ({
               <span
                 key={`out-${transition.id}`}
                 aria-hidden="true"
-                className="mobile-phrase-out absolute inset-0 flex flex-col justify-center gap-6 break-words"
+                className="mobile-phrase-out absolute inset-0 flex select-none flex-col justify-center gap-6 break-words"
                 onAnimationEnd={() => setTransition((current) => ({ ...current, outgoing: null }))}
               >
                 {renderPhrase(transition.outgoing.phrase, transition.outgoing.revealed)}
@@ -362,8 +385,63 @@ const MobileLesson = ({
             >
               {renderPhrase(phrase, revealed)}
             </span>
-            <span className="sr-only">{revealed ? 'Повторить перевод' : 'Показать перевод'}</span>
+            <span className="sr-only select-none">
+              {revealed ? 'Повторить перевод' : 'Показать перевод'}
+            </span>
           </span>
+        </div>
+      )}
+      {phrase &&
+        !swipeable &&
+        (
+          [
+            ['ArrowLeft', 'Предыдущая фраза', 'left-0', 'M32 4 4 46 32 88'],
+            ['ArrowRight', 'Следующая фраза', 'right-0', 'M4 4 32 46 4 88'],
+          ] as const
+        ).map(([key, label, side, path]) => (
+          <button
+            key={key}
+            type="button"
+            className={cn(
+              'absolute top-1/2 z-10 -translate-y-1/2 rounded px-5 py-2 focus-visible:outline-blue2',
+              side,
+            )}
+            aria-label={label}
+            // Keep focus on the phrase so that its keyboard controls continue to work.
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => onSwipe(key)}
+          >
+            <svg
+              width={36}
+              height={92}
+              viewBox="0 0 36 92"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth={5}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              className="text-gray5"
+              aria-hidden="true"
+            >
+              <path d={path} />
+            </svg>
+          </button>
+        ))}
+      {phrase && (
+        <button
+          type="button"
+          className="absolute bottom-4 right-4 z-10 flex min-h-11 min-w-11 touch-manipulation items-center justify-center rounded focus-visible:outline-blue2"
+          aria-label={favorite ? 'Убрать из избранного' : 'Добавить в избранное'}
+          aria-pressed={favorite}
+          // Keep focus on the phrase so that its keyboard controls continue to work.
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={onToggleFavorite}
+        >
+          {favorite ? (
+            <HiStar size={24} className="text-orange5 opacity-50" aria-hidden="true" />
+          ) : (
+            <HiOutlineStar size={24} className="text-gray4" aria-hidden="true" />
+          )}
         </button>
       )}
       <p id="mobile-lesson-help" className="sr-only">

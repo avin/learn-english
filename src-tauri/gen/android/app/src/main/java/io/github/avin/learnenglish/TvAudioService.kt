@@ -51,6 +51,7 @@ class TvAudioService : Service() {
     val cue: String?,
     val play: Boolean,
     val catalog: Catalog?,
+    val autoPlay: Boolean,
   )
 
   companion object {
@@ -83,6 +84,7 @@ class TvAudioService : Service() {
   private var revealed = false
   private var target = false
   private var positioned = false
+  private var autoPlay = true
   private var catalog: Catalog? = null
   private var player: MediaPlayer? = null
   private var speech: TextToSpeech? = null
@@ -133,6 +135,7 @@ class TvAudioService : Service() {
         target = false
         positioned = start.play
         catalog = start.catalog
+        autoPlay = start.autoPlay
         MediaKeys.yieldToPlayback()
         session.isActive = true
         startForeground(NOTIFICATION_ID, notification())
@@ -153,14 +156,21 @@ class TvAudioService : Service() {
 
   internal fun control(command: String, extra: JSONObject? = null) {
     val active = lesson ?: return
+    if (command == "autoPlay") {
+      autoPlay = extra?.optBoolean("enabled", true) ?: true
+      if (!autoPlay) finishClip()
+      return
+    }
+    // With automatic playback off, only a direct request to hear the phrase plays it.
+    val speak = autoPlay || command == "replay" || command == "source" || (command == "reveal" && revealed)
     if (!positioned && command in setOf(
-        "right", "left", "up", "down", "replay", "swipeRight", "swipeLeft", "source", "reveal",
+        "right", "left", "up", "down", "replay", "swipeRight", "swipeLeft", "source", "reveal", "open",
       )
     ) {
       positioned = true
       target = false
       revealed = false
-      playCurrent()
+      playCurrent(speak = speak)
       return
     }
     val oldPosition = position
@@ -252,7 +262,7 @@ class TvAudioService : Service() {
         active.update(playbackState(active, phrase, language, null, false))
         return
       }
-      "replay" -> Unit
+      "replay", "open" -> Unit
       "restart" -> {
         phrases = phrases.shuffled()
         position = 0
@@ -265,7 +275,7 @@ class TvAudioService : Service() {
       }
       else -> error("Unknown TV audio action")
     }
-    playCurrent(target, completed, direction, reset)
+    playCurrent(target, completed, direction, reset, speak = speak)
   }
 
   private fun switchLesson(direction: Int) {
@@ -341,6 +351,7 @@ class TvAudioService : Service() {
     direction: String? = null,
     reset: Boolean = false,
     cue: String? = null,
+    speak: Boolean = autoPlay,
   ) {
     val active = lesson ?: return
     val phrase = phrases[position]
@@ -349,9 +360,10 @@ class TvAudioService : Service() {
     finishClip()
     session.setMetadata(MediaMetadata.Builder().putString(MediaMetadata.METADATA_KEY_TITLE, clip.text).build())
     active.update(playbackState(active, phrase, language, direction, reset))
-    if (!beginPlayback()) return
     val intro = cue ?: if (completed) "sounds/lesson-complete.wav" else null
-    if (intro != null) playAsset(intro) { playClip(clip) }
+    if (intro == null && !speak) return
+    if (!beginPlayback()) return
+    if (intro != null) playAsset(intro) { if (speak) playClip(clip) else finishClip() }
     else playClip(clip)
   }
 

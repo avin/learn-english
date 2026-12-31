@@ -74,6 +74,17 @@ test('automatic lesson reset persists both boolean values and rejects invalid va
   }
 });
 
+test('TV autoplay defaults to enabled and persists either choice', () => {
+  for (const tvAutoPlay of [true, false]) {
+    saveSettings({ ...loadSettings(), tvAutoPlay });
+    assert.equal(loadSettings().tvAutoPlay, tvAutoPlay);
+  }
+  for (const tvAutoPlay of ['false', 0, null, {}, []]) {
+    stored = JSON.stringify({ tvAutoPlay });
+    assert.equal(loadSettings().tvAutoPlay, true);
+  }
+});
+
 test('gamepad support defaults to enabled and persists either choice', () => {
   for (const gamepadEnabled of [true, false]) {
     saveSettings({ ...loadSettings(), gamepadEnabled });

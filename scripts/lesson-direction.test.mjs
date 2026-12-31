@@ -111,8 +111,14 @@ const pressGuard = await loadModule('../src/utils/pressGuard.ts');
 const audioPrediction = await loadModule(
   '../src/components/pages/MainPage/Lesson/audioPrediction.ts',
 );
+let favoriteCues = 0;
+const device = await loadModule('../src/utils/device.ts');
 const MobileLesson = await loadModule('../src/components/pages/MainPage/Lesson/MobileLesson.tsx', {
   react: React,
+  'react-icons/hi': hiIcons,
+  'react-icons/tb': tbIcons,
+  '@/utils/device.ts': device,
+  '@/utils/favoriteCue.ts': { playFavoriteCue: () => favoriteCues++ },
   clsx: cn,
   '@/components/common/Button/Button.tsx': Button,
 });
@@ -128,6 +134,7 @@ const lessonDependencies = {
   '@/components/common/Button/Button.tsx': Button,
   '@/components/common/FullPageSpinner/FullPageSpinner.tsx': () => null,
   '@/utils/ProgressContext.ts': { useProgressStorage: () => storage },
+  '@/utils/device.ts': device,
   './LessonTheory.tsx': () => null,
   './MobileLesson.tsx': MobileLesson,
   './navigation.ts': navigation,
@@ -162,13 +169,15 @@ const renderLesson = async (
   controls = React.createRef();
   const acceptKeyboardPress = pressGuard.createKeyboardPressGuard();
   const Session = () => {
+    const [tvAutoPlay, onTvAutoPlayChange] = React.useState(true);
     const [language, setLanguage] = React.useState(sourceLanguage);
     return React.createElement(LessonComponent, {
       ref: controls,
       acceptKeyboardPress,
       course: 'titan',
       lesson: '1',
-      settings: { sourceLanguage: language, autoPlayOnReveal: true, resetOnLessonEnd },
+      settings: { sourceLanguage: language, autoPlayOnReveal: true, tvAutoPlay, resetOnLessonEnd },
+      onTvAutoPlayChange,
       onSwapDirection: () => setLanguage((value) => (value === 'ru' ? 'en' : 'ru')),
     });
   };
@@ -274,85 +283,215 @@ test('all TV keyboard controls reject bounce and allow separate buttons and late
   }
 });
 
-test('mobile exit requires a continuous hold', (t) => {
-  const tick = mockClock(t);
+test('TV exit closes on a click', async () => {
   let closed = 0;
-  act(() => {
-    renderer = create(
-      React.createElement(MobileLesson.default, {
-        acceptKeyboardPress: pressGuard.createKeyboardPressGuard(),
-        dialogRef: { current: null },
-        controlsRef: { current: null },
-        phrase: null,
-        sourceLanguage: 'en',
-        revealed: false,
-        onArrow() {},
-        onReveal() {},
-        onClose() {},
-      }),
-      { createNodeMock: () => ({ close: () => closed++ }) },
-    );
-  });
-  const exit = () => renderer.root.findByProps({ 'aria-label': 'Удерживайте, чтобы выйти' });
-  const press = (pointerType = 'mouse') =>
-    exit().props.onPointerDown({
-      isPrimary: true,
-      button: 0,
-      pointerType,
-      pointerId: 1,
-      currentTarget: { setPointerCapture() {} },
-    });
-  act(() => {
-    press('touch');
-    tick(250);
-    exit().props.onPointerUp({ pointerId: 1 });
-    tick(1000);
-  });
-  assert.equal(closed, 0);
-  act(() => {
-    press();
-    tick(299);
-  });
-  assert.equal(closed, 0);
-  assert.equal(
-    renderer.root.findAllByProps({
-      className: 'mobile-exit-progress absolute inset-0 origin-left bg-blue2/25',
-    }).length,
-    1,
+  await renderLesson('ru', false, (element) =>
+    element.type === 'dialog' ? { showModal() {}, close: () => closed++ } : null,
   );
-  act(() => tick(1));
+  await act(async () => button('TV-режим').props.onClick());
+  act(() => renderer.root.findByProps({ 'aria-label': 'Выйти' }).props.onClick());
   assert.equal(closed, 1);
-  act(() => {
-    exit().props.onKeyDown({ key: 'Enter', preventDefault() {} });
-    tick(250);
-    exit().props.onKeyUp({ key: 'Enter' });
-    tick(500);
-  });
-  assert.equal(closed, 1);
-  act(() => {
-    exit().props.onKeyDown({ key: ' ', preventDefault() {} });
-    tick(1000);
-  });
-  assert.equal(closed, 2);
-  act(() => {
-    press('touch');
-    tick(600);
-  });
-  assert.equal(closed, 2, 'the lesson stays covered while the finger is down');
-  act(() => {
-    exit().props.onPointerCancel();
-    exit().props.onPointerUp({ pointerId: 1 });
-  });
-  assert.equal(closed, 2, 'a canceled touch must not close the lesson');
-  act(() => {
-    press('touch');
-    tick(300);
-  });
-  act(() => exit().props.onPointerUp({ pointerId: 1 }));
-  assert.equal(closed, 3);
 });
 
-test('TV mode enters fullscreen and exits it when closed', async (t) => {
+test('TV mode shows the phrase number and toggles favorites by star and double tap', async (t) => {
+  const save = t.mock.method(storage, 'saveFavoriteTranslations', async () => {});
+  await renderLesson();
+  await act(async () => button('TV-режим').props.onClick());
+  const tick = mockClock(t);
+  const dialog = () => renderer.root.findByType('dialog');
+  const star = () =>
+    dialog().find((node) => node.type === 'button' && / избранн/.test(node.props['aria-label']));
+  const surface = () => dialog().findByProps({ 'aria-describedby': 'mobile-lesson-help' });
+  const counter = () =>
+    dialog()
+      .find((node) => node.type === 'span' && node.props.className?.includes('whitespace-nowrap'))
+      .children.join('');
+  const hidden = () => surface().findAllByProps({ lang: 'en' }).at(-1).props['aria-hidden'];
+  const press = () => {
+    const pointer = {
+      pointerId: 1,
+      isPrimary: true,
+      button: 0,
+      clientY: 0,
+      currentTarget: { setPointerCapture() {} },
+    };
+    surface().props.onPointerDown({ ...pointer, clientX: 0 });
+    surface().props.onPointerUp({ ...pointer, clientX: 0 });
+  };
+  favoriteCues = 0;
+  assert.equal(dialog().findAllByType('p')[0].children.join(''), '1');
+  assert.equal(counter(), '1 / 2');
+  assert.equal(star().props['aria-pressed'], false);
+  await act(async () => star().props.onClick());
+  assert.equal(star().props['aria-pressed'], true);
+  assert.equal(save.mock.calls.at(-1).arguments[0].length, 1);
+  await act(async () => press());
+  assert.equal(hidden(), false, 'a tap must reveal the translation without waiting');
+  assert.equal(star().props['aria-pressed'], true);
+  tick(301);
+  await act(async () => press());
+  assert.equal(star().props['aria-pressed'], true, 'slow taps are not a double tap');
+  tick(100);
+  await act(async () => press());
+  assert.equal(star().props['aria-pressed'], false);
+  assert.deepEqual(save.mock.calls.at(-1).arguments, [[]]);
+  tick(100);
+  await act(async () => press());
+  assert.equal(star().props['aria-pressed'], false, 'a third tap must not toggle again');
+  assert.equal(favoriteCues, 0, 'the star and removal must be silent');
+  tick(100);
+  await act(async () => press());
+  assert.equal(star().props['aria-pressed'], true);
+  assert.equal(favoriteCues, 1, 'adding by a double tap must be audible');
+  await act(async () => pressTvKey('ArrowDown'));
+  assert.equal(counter(), '2 / 2');
+});
+
+test('TV mode selects text instead of revealing and swipes on mobile only', async (t) => {
+  let selection = '';
+  globalThis.getSelection = () => ({ toString: () => selection });
+  t.after(() => {
+    delete globalThis.getSelection;
+    delete navigator.userAgent;
+  });
+  await renderLesson();
+  await act(async () => button('TV-режим').props.onClick());
+  const surface = () => renderer.root.findByProps({ 'aria-describedby': 'mobile-lesson-help' });
+  const hidden = () => surface().findAllByProps({ lang: 'en' }).at(-1).props['aria-hidden'];
+  const gesture = (pointerType, x, selected = selection) =>
+    act(async () => {
+      const pointer = {
+        pointerId: 1,
+        pointerType,
+        isPrimary: true,
+        button: 0,
+        clientY: 0,
+        currentTarget: { setPointerCapture() {} },
+      };
+      surface().props.onPointerDown({ ...pointer, clientX: 0 });
+      selection = selected;
+      surface().props.onPointerUp({ ...pointer, clientX: x });
+    });
+
+  navigator.userAgent = 'Windows NT 10.0';
+  await gesture('mouse', -60);
+  assert.equal(hidden(), true, 'desktop has no swipes');
+  await gesture('mouse', 10, 'При');
+  assert.equal(hidden(), true, 'a short mouse selection is not a click');
+
+  act(() => renderer.unmount());
+  navigator.userAgent = 'Android';
+  selection = '';
+  await renderLesson();
+  await act(async () => button('TV-режим').props.onClick());
+  await gesture('touch', 0, 'Привет');
+  assert.equal(hidden(), true, 'a long press selection is not a tap');
+  await gesture('touch', -60);
+  assert.equal(hidden(), false, 'mobile swipes work even with an existing selection');
+});
+
+test('disabled TV autoplay stays silent until a revealed phrase is pressed', async () => {
+  await renderLesson();
+  await act(async () => button('TV-режим').props.onClick());
+  const surface = () => renderer.root.findByProps({ 'aria-describedby': 'mobile-lesson-help' });
+  const hidden = () => surface().findAllByProps({ lang: 'en' }).at(-1).props['aria-hidden'];
+  const sound = () => renderer.root.findByProps({ 'aria-label': 'Автоматическая озвучка' });
+  const click = () => act(async () => surface().props.onClick({ detail: 0 }));
+  assert.equal(sound().props['aria-pressed'], true);
+  const opening = played.at(-1);
+  await act(async () => sound().props.onClick());
+  assert.equal(sound().props['aria-pressed'], false);
+  assert.equal(opening.paused, true, 'turning the sound off stops the current phrase');
+
+  const count = played.length;
+  await click();
+  assert.equal(hidden(), false);
+  assert.equal(played.length, count, 'revealing is silent');
+  await click();
+  assert.equal(played.length, count + 1);
+  assert.match(played.at(-1).url, /tasks_001_en\.m4a$/);
+  await act(async () => pressTvKey('ArrowRight'));
+  await act(async () => pressTvKey('ArrowRight'));
+  assert.equal(played.length, count + 1, 'navigation is silent');
+  assert.equal(played.at(-1).paused, true);
+  await act(async () => sound().props.onClick());
+  assert.equal(played.length, count + 1);
+  await act(async () => pressTvKey('ArrowLeft'));
+  assert.equal(played.length, count + 2);
+});
+
+test('TV mode chevrons page phrases like swipes on desktop only', async (t) => {
+  t.after(() => delete navigator.userAgent);
+  await renderLesson();
+  await act(async () => button('TV-режим').props.onClick());
+  const surface = () => renderer.root.findByProps({ 'aria-describedby': 'mobile-lesson-help' });
+  const source = () => surface().findAllByProps({ lang: 'ru' }).at(-1).children.join('');
+  const hidden = () => surface().findAllByProps({ lang: 'en' }).at(-1).props['aria-hidden'];
+  const chevron = (label) => renderer.root.findAllByProps({ 'aria-label': label });
+  const click = (label) => act(async () => chevron(label)[0].props.onClick());
+  await click('Следующая фраза');
+  assert.deepEqual([source(), hidden()], ['Привет', false]);
+  await click('Следующая фраза');
+  assert.deepEqual([source(), hidden()], ['Пока', true]);
+  await click('Предыдущая фраза');
+  assert.deepEqual([source(), hidden()], ['Привет', true]);
+
+  act(() => renderer.unmount());
+  navigator.userAgent = 'Android';
+  await renderLesson();
+  await act(async () => button('TV-режим').props.onClick());
+  assert.equal(chevron('Следующая фраза').length + chevron('Предыдущая фраза').length, 0);
+});
+
+test('a slightly shifted desktop click still reveals the translation', async (t) => {
+  globalThis.getSelection = () => ({ toString: () => 'П' });
+  t.after(() => delete globalThis.getSelection);
+  await renderLesson();
+  await act(async () => button('TV-режим').props.onClick());
+  const surface = () => renderer.root.findByProps({ 'aria-describedby': 'mobile-lesson-help' });
+  const pointer = { pointerId: 1, pointerType: 'mouse', isPrimary: true, button: 0, clientY: 0 };
+  await act(async () => {
+    surface().props.onPointerDown({ ...pointer, clientX: 0 });
+    surface().props.onPointerUp({ ...pointer, clientX: 3 });
+  });
+  assert.equal(surface().findAllByProps({ lang: 'en' }).at(-1).props['aria-hidden'], false);
+});
+
+test('TV mode keeps a removed favorite until exit so it can be restored', async (t) => {
+  const items = [
+    { ru: 'Привет', en: 'Hello' },
+    { ru: 'Пока', en: 'Bye' },
+  ];
+  t.mock.method(storage, 'loadFavoriteTranslations', async () => items);
+  await act(async () => {
+    renderer = create(
+      React.createElement(Lesson, {
+        acceptKeyboardPress: pressGuard.createKeyboardPressGuard(),
+        course: 'favorites',
+        lesson: '',
+        lessonTitle: '',
+        settings: { sourceLanguage: 'ru', tvAutoPlay: true },
+      }),
+    );
+  });
+  const dialog = () => renderer.root.findByType('dialog');
+  const star = () =>
+    dialog().find((node) => node.type === 'button' && / избранн/.test(node.props['aria-label']));
+  await act(async () => button('TV-режим').props.onClick());
+  await act(async () => star().props.onClick());
+  assert.equal(star().props['aria-pressed'], false);
+  await act(async () => star().props.onClick());
+  assert.equal(star().props['aria-pressed'], true);
+  await act(async () => star().props.onClick());
+  await act(async () => dialog().props.onClose());
+  assert.deepEqual(
+    sentences().map((item) => item.props.lang),
+    ['ru', 'en'],
+  );
+});
+
+test('TV mode enters fullscreen on mobile only and exits it when closed', async (t) => {
+  navigator.userAgent = 'Mozilla/5.0 (iPhone) Mobile';
   let requests = 0;
   let exits = 0;
   const topLayer = [];
@@ -372,11 +511,18 @@ test('TV mode enters fullscreen and exits it when closed', async (t) => {
     delete document.documentElement;
     delete document.fullscreenElement;
     delete document.exitFullscreen;
+    delete navigator.userAgent;
   });
   await renderLesson('en', false, (element) => (element.type === 'dialog' ? dialog : null));
   await act(async () => button('TV-режим').props.onClick());
   assert.equal(requests, 1);
   assert.equal(topLayer.at(-1), 'dialog', 'TV dialog must appear above the fullscreen page');
+  await act(async () => renderer.root.findByType('dialog').props.onClose());
+  assert.equal(exits, 1);
+  navigator.userAgent = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)';
+  await act(async () => button('TV-режим').props.onClick());
+  assert.equal(requests, 1);
+  assert.equal(topLayer.at(-1), 'dialog');
   await act(async () => renderer.root.findByType('dialog').props.onClose());
   assert.equal(exits, 1);
 });
@@ -430,7 +576,12 @@ test('gamepad, keyboard and media keys navigate the same lesson controls', async
     './mediaKeys.ts': await loadModule('../src/utils/mediaKeys.ts'),
     './pressGuard.ts': pressGuard,
   });
-  const settings = { sourceLanguage: 'ru', gamepadEnabled: true, autoPlayOnReveal: true };
+  const settings = {
+    sourceLanguage: 'ru',
+    gamepadEnabled: true,
+    autoPlayOnReveal: true,
+    tvAutoPlay: true,
+  };
   const { default: MainPage } = await loadModule('../src/components/pages/MainPage/MainPage.tsx', {
     react: React,
     'react-icons/hi': hiIcons,
@@ -668,6 +819,7 @@ test('gamepad, keyboard and media keys navigate the same lesson controls', async
 });
 
 test('TV mode opens if fullscreen is rejected and leaves existing fullscreen alone', async (t) => {
+  navigator.userAgent = 'Android';
   let opened = 0;
   let exits = 0;
   const dialog = { showModal: () => opened++ };
@@ -681,6 +833,7 @@ test('TV mode opens if fullscreen is rejected and leaves existing fullscreen alo
     delete document.documentElement;
     delete document.fullscreenElement;
     delete document.exitFullscreen;
+    delete navigator.userAgent;
   });
   await renderLesson('en', false, (element) => (element.type === 'dialog' ? dialog : null));
   await act(async () => button('TV-режим').props.onClick());
@@ -694,9 +847,13 @@ test('TV mode opens if fullscreen is rejected and leaves existing fullscreen alo
 });
 
 test('TV mode discards a swipe interrupted by rotation and follows the rotated screen', async (t) => {
+  navigator.userAgent = 'Android';
   const orientation = { angle: 0 };
   globalThis.screen = { orientation };
-  t.after(() => delete globalThis.screen);
+  t.after(() => {
+    delete globalThis.screen;
+    delete navigator.userAgent;
+  });
   await renderLesson('en');
   await act(async () => button('TV-режим').props.onClick());
 
@@ -729,6 +886,8 @@ test('TV mode discards a swipe interrupted by rotation and follows the rotated s
 });
 
 test('mobile gestures share the lesson position and progress while masking each new phrase', async (t) => {
+  navigator.userAgent = 'Android';
+  t.after(() => delete navigator.userAgent);
   const saveOpen = t.mock.method(storage, 'saveLastOpenSentences', async () => {});
   let incomingLeft = 20;
   await renderLesson('en', false, (element) => {
@@ -1015,12 +1174,7 @@ test('the collapsed dictionary shares the toolbars, audio and favorites', async 
   const saveFavorite = t.mock.method(storage, 'saveFavoriteTranslations', async () => {});
   const saveOpen = t.mock.method(storage, 'saveLastOpenSentences', async () => {});
   await renderLesson();
-  assert.match(
-    dictionary()[0]
-      .children.filter((child) => typeof child === 'string')
-      .join(''),
-    /Словарь \(2\)/,
-  );
+  assert.match(dictionary()[0].children.join(''), /Словарь \(2\)/);
   assert.equal(dictionary()[0].props['aria-expanded'], false);
   assert.equal(sentences().length, 4);
 

@@ -17,6 +17,7 @@ import Button from '@/components/common/Button/Button.tsx';
 import FullPageSpinner from '@/components/common/FullPageSpinner/FullPageSpinner.tsx';
 import { Course, Translation, TranslationTask } from '@/types';
 import { useProgressStorage } from '@/utils/ProgressContext.ts';
+import { isMobileDevice } from '@/utils/device.ts';
 import { GamepadAction } from '@/utils/gamepad.ts';
 import { KeyboardPressGuard } from '@/utils/pressGuard.ts';
 import { AppSettings } from '@/utils/settings.ts';
@@ -43,6 +44,7 @@ interface Props {
   onServiceLesson: (lessonId: string) => void;
   settings: AppSettings;
   onSwapDirection: () => void;
+  onTvAutoPlayChange: (enabled: boolean) => void;
 }
 
 export interface LessonControls {
@@ -332,11 +334,13 @@ const Lesson = forwardRef<LessonControls, Props>((props, ref) => {
         announceCompletion,
         cue,
         key,
+        silent,
         speech,
       }: {
         announceCompletion?: boolean;
         cue?: LessonChangeCue;
         key?: ArrowKey;
+        silent?: boolean;
         speech?: SpeechSynthesis;
       } = {},
     ) => {
@@ -349,6 +353,7 @@ const Lesson = forwardRef<LessonControls, Props>((props, ref) => {
       if (next.column === targetLanguage) revealTranslation(nextSection, next.idx);
       const audio = translation.audio?.[next.column];
       const playPhrase = () => {
+        if (silent) return;
         if (audio) playAudio(audio);
         else if (speech) {
           const utterance = new SpeechSynthesisUtterance(translation[next.column]);
@@ -359,7 +364,7 @@ const Lesson = forwardRef<LessonControls, Props>((props, ref) => {
       if (cue || announceCompletion) {
         playAudio(cue ?? 'sounds/lesson-complete.wav', playPhrase);
       } else {
-        if (!audio) stopAudio();
+        if (!audio || silent) stopAudio();
         playPhrase();
       }
     },
@@ -375,7 +380,10 @@ const Lesson = forwardRef<LessonControls, Props>((props, ref) => {
   );
 
   const controlTvAudio = useCallback(
-    (action: string, extra?: { idx: number; column: SentenceSelection['column'] }) => {
+    (
+      action: string,
+      extra?: { idx: number; column: SentenceSelection['column'] } | { enabled: boolean },
+    ) => {
       const playback = tvAudio.current;
       if (!playback) return false;
       playback.tail = playback.tail
@@ -451,6 +459,7 @@ const Lesson = forwardRef<LessonControls, Props>((props, ref) => {
             selected: selectedIdx,
             sourceLanguage,
             play,
+            autoPlay: mobileDialogRef.current?.open ? settings.tvAutoPlay : true,
             cue,
             course,
             lesson,
@@ -473,6 +482,7 @@ const Lesson = forwardRef<LessonControls, Props>((props, ref) => {
       lessonIds,
       order,
       settings.resetOnLessonEnd,
+      settings.tvAutoPlay,
       sourceLanguage,
       translations,
       wordOrder,
@@ -730,6 +740,9 @@ const Lesson = forwardRef<LessonControls, Props>((props, ref) => {
     };
   }, [loadFavoriteTranslations]);
 
+  const isFavoriteTranslation = ({ ru, en }: Translation) =>
+    !!favoriteTranslations?.some((i) => i.ru === ru && i.en === en);
+
   const addRemoveFromFavoriteTranslations = (translation: Translation) => {
     if (course === 'favorites') {
       const removedIdx = translations?.indexOf(translation);
@@ -747,6 +760,10 @@ const Lesson = forwardRef<LessonControls, Props>((props, ref) => {
         }
       }
     }
+    toggleFavoriteTranslation(translation);
+  };
+
+  const toggleFavoriteTranslation = (translation: Translation) => {
     setFavoriteTranslations((v) => {
       if (!v) {
         return v;
@@ -949,24 +966,41 @@ const Lesson = forwardRef<LessonControls, Props>((props, ref) => {
   const speakMobile = (
     idx: number,
     column: SentenceSelection['column'],
-    announceCompletion = false,
-    rowSection = section,
-    cue?: LessonChangeCue,
+    {
+      announceCompletion = false,
+      rowSection = section,
+      cue,
+      requested = false,
+    }: {
+      announceCompletion?: boolean;
+      rowSection?: Section;
+      cue?: LessonChangeCue;
+      requested?: boolean;
+    } = {},
   ) => {
     const speech = globalThis.speechSynthesis;
     speech?.cancel();
-    selectSentence(rowSection, { idx, column }, { announceCompletion, cue, speech });
+    selectSentence(
+      rowSection,
+      { idx, column },
+      {
+        announceCompletion,
+        cue,
+        silent: !settings.tvAutoPlay && !requested,
+        speech,
+      },
+    );
   };
 
   const showMobileSentence = (idx: number, announceCompletion = false) => {
     setMobileRevealed(false);
-    speakMobile(idx, sourceLanguage, announceCompletion);
+    speakMobile(idx, sourceLanguage, { announceCompletion });
   };
 
   const startMobileSection = (rowSection: Section, idx: number, cue?: LessonChangeCue) => {
     setMobileRevealed(false);
     if (!androidTvAudio) {
-      speakMobile(idx, sourceLanguage, false, rowSection, cue);
+      speakMobile(idx, sourceLanguage, { rowSection, cue });
       return;
     }
 
@@ -975,11 +1009,29 @@ const Lesson = forwardRef<LessonControls, Props>((props, ref) => {
     startAndroidPlayback(rowSection, idx, true, undefined, cue);
   };
 
+  // TV mode keeps removed favorites in place so that the star can be pressed again to undo.
+  const dropRemovedFavorites = () => {
+    if (course !== 'favorites') return;
+    const remaining = order.filter((idx) => isFavoriteTranslation(translations[idx]));
+    if (remaining.length === order.length) return;
+    setOrder(remaining);
+    audioPrediction.current.reset();
+    if (selected && !remaining.includes(selected.idx)) {
+      const following = order.slice(order.indexOf(selected.idx));
+      const idx = following.find((idx) => remaining.includes(idx)) ?? remaining[0];
+      setSelected(idx === undefined ? null : { idx, column: sourceLanguage });
+    }
+  };
+
   const openMobileMode = async () => {
     if (mobileFullscreen.current || mobileDialogRef.current?.open) return;
     if (props.resumeTv) {
       mobileFullscreen.current = props.resumeTv.fullscreen;
-    } else if (!document.fullscreenElement && document.documentElement?.requestFullscreen) {
+    } else if (
+      isMobileDevice() &&
+      !document.fullscreenElement &&
+      document.documentElement?.requestFullscreen
+    ) {
       mobileFullscreen.current = true;
       try {
         await document.documentElement.requestFullscreen();
@@ -998,8 +1050,10 @@ const Lesson = forwardRef<LessonControls, Props>((props, ref) => {
     setMobileMode(true);
     // A service lesson change is already playing; reopening the picture must not restart it.
     if (!props.resumeTv || !tvAudio.current) {
-      if (tvAudio.current) controlTvAudio('replay');
-      else startMobileSection(section, selected?.idx ?? activeOrder[0], props.resumeTv?.cue);
+      if (tvAudio.current) {
+        controlTvAudio('autoPlay', { enabled: settings.tvAutoPlay });
+        controlTvAudio('open');
+      } else startMobileSection(section, selected?.idx ?? activeOrder[0], props.resumeTv?.cue);
     }
     props.onTvResumed?.();
   };
@@ -1008,7 +1062,7 @@ const Lesson = forwardRef<LessonControls, Props>((props, ref) => {
     if (controlTvAudio('reveal')) return;
     if (!selected) return;
     setMobileRevealed(true);
-    speakMobile(selected.idx, targetLanguage);
+    speakMobile(selected.idx, targetLanguage, { requested: mobileRevealed });
   };
 
   const handleMobileArrow = (key: ArrowKey) => {
@@ -1049,7 +1103,9 @@ const Lesson = forwardRef<LessonControls, Props>((props, ref) => {
   const handleMobileSwipe = (key: ArrowKey) => {
     if (key === 'ArrowDown') return revealMobileTranslation();
     if (key === 'ArrowUp') {
-      if (!controlTvAudio('source') && selected) speakMobile(selected.idx, sourceLanguage);
+      if (!controlTvAudio('source') && selected) {
+        speakMobile(selected.idx, sourceLanguage, { requested: true });
+      }
       return;
     }
     const forward = key === 'ArrowRight';
@@ -1133,12 +1189,12 @@ const Lesson = forwardRef<LessonControls, Props>((props, ref) => {
         <tbody className="divide-y divide-gray5 bg-white">
           {rowOrder.map((idx) => {
             const translation = rows[idx];
-            const { ru, en, audio } = translation;
+            const { audio } = translation;
             const sourceAudio = audio?.[sourceLanguage];
             const targetAudio = audio?.[targetLanguage];
 
             const isOpen = openRows.includes(idx);
-            const isFavorite = favoriteTranslations.find((i) => i.ru === ru && i.en === en);
+            const isFavorite = isFavoriteTranslation(translation);
             const selectedColumn =
               section === rowSection && selected?.idx === idx ? selected.column : null;
             return (
@@ -1155,7 +1211,7 @@ const Lesson = forwardRef<LessonControls, Props>((props, ref) => {
                       addRemoveFromFavoriteTranslations(translation);
                     }}
                     aria-label={isFavorite ? 'Убрать из избранного' : 'Добавить в избранное'}
-                    aria-pressed={!!isFavorite}
+                    aria-pressed={isFavorite}
                   >
                     {isFavorite ? (
                       <HiStar size={24} className="text-orange5 opacity-50" aria-hidden="true" />
@@ -1255,6 +1311,16 @@ const Lesson = forwardRef<LessonControls, Props>((props, ref) => {
     );
   };
 
+  const mobilePhrase = mobileMode && selected ? activeTranslations?.[selected.idx] ?? null : null;
+  const toggleTvAutoPlay = () => {
+    const enabled = !settings.tvAutoPlay;
+    if (!controlTvAudio('autoPlay', { enabled }) && !enabled) {
+      globalThis.speechSynthesis?.cancel();
+      stopAudio();
+    }
+    props.onTvAutoPlayChange(enabled);
+  };
+
   return (
     <div className="fade-in">
       {controls}
@@ -1326,13 +1392,21 @@ const Lesson = forwardRef<LessonControls, Props>((props, ref) => {
           dialogRef={mobileDialogRef}
           controlsRef={mobileControlsRef}
           lessonTitle={props.lessonTitle ?? lesson}
-          phrase={mobileMode && selected ? activeTranslations?.[selected.idx] ?? null : null}
+          position={selected ? activeOrder.indexOf(selected.idx) + 1 : 0}
+          total={activeOrder.length}
+          autoPlay={settings.tvAutoPlay}
+          onToggleAutoPlay={toggleTvAutoPlay}
+          phrase={mobilePhrase}
+          favorite={!!mobilePhrase && isFavoriteTranslation(mobilePhrase)}
+          onToggleFavorite={() => mobilePhrase && toggleFavoriteTranslation(mobilePhrase)}
           sourceLanguage={sourceLanguage}
           revealed={mobileRevealed}
           onArrow={handleMobileArrow}
           onSwipe={handleMobileSwipe}
           onReplay={() => {
-            if (!controlTvAudio('replay') && selected) speakMobile(selected.idx, selected.column);
+            if (!controlTvAudio('replay') && selected) {
+              speakMobile(selected.idx, selected.column, { requested: true });
+            }
           }}
           onRestart={() => {
             if (controlTvAudio('restart')) return;
@@ -1371,6 +1445,7 @@ const Lesson = forwardRef<LessonControls, Props>((props, ref) => {
             stopTvAudio();
             stopAudio();
             setMobileMode(false);
+            dropRemovedFavorites();
             setCursorVisible(true);
           }}
           onRetryAudio={

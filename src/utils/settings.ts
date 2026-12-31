@@ -1,6 +1,7 @@
 export interface AppSettings {
   sourceLanguage: 'ru' | 'en';
   autoPlayOnReveal: boolean;
+  tvAutoPlay: boolean;
   showAudioUnderline: boolean;
   gamepadEnabled: boolean;
   resetOnLessonEnd: boolean;
@@ -15,6 +16,7 @@ const storageKey = 'settings';
 const defaultSettings: AppSettings = {
   sourceLanguage: 'ru',
   autoPlayOnReveal: true,
+  tvAutoPlay: true,
   showAudioUnderline: true,
   gamepadEnabled: true,
   resetOnLessonEnd: false,
@@ -33,6 +35,8 @@ export const loadSettings = (): AppSettings => {
         typeof saved?.autoPlayOnReveal === 'boolean'
           ? saved.autoPlayOnReveal
           : defaultSettings.autoPlayOnReveal,
+      tvAutoPlay:
+        typeof saved?.tvAutoPlay === 'boolean' ? saved.tvAutoPlay : defaultSettings.tvAutoPlay,
       showAudioUnderline:
         typeof saved?.showAudioUnderline === 'boolean'
           ? saved.showAudioUnderline

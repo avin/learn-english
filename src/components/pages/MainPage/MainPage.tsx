@@ -357,6 +357,7 @@ const MainPage = ({ isLocal, onLogin, storageError }: Props) => {
             lessonIds={lessonOptions.map((option) => option.value)}
             onServiceLesson={adoptServiceLesson}
             settings={settings}
+            onTvAutoPlayChange={(tvAutoPlay) => handleSettingsChange({ ...settings, tvAutoPlay })}
             onSwapDirection={() =>
               handleSettingsChange({
                 ...settings,
@@ -371,12 +372,10 @@ const MainPage = ({ isLocal, onLogin, storageError }: Props) => {
 
       <button
         type="button"
-        className="group fixed bottom-0 right-0 z-10 block p-4"
+        className="fixed bottom-4 right-4 z-10 block rounded-full border border-gray5 bg-light-gray5 p-2 text-gray3 transition hover:border-dark-gray1 hover:text-dark-gray1"
         onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
       >
-        <div className="rounded-full border border-gray5 bg-light-gray5 p-2 text-gray3 transition group-hover:border-dark-gray1 group-hover:text-dark-gray1">
-          <HiArrowUp size={24} />
-        </div>
+        <HiArrowUp className="h-4 w-4 sm:h-6 sm:w-6" />
       </button>
     </div>
   );
